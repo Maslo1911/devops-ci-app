@@ -90,3 +90,33 @@ jobs:
         run: |
           docker push --platform linux/amd64 "${IMAGE_NAME}:${GITHUB_SHA}"
           docker push --platform linux/amd64 "${IMAGE_NAME}:latest"
+  deploy:
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, devops-vm]
+    permissions:
+      contents: read
+    concurrency:
+      group: deploy-devops-vm
+      cancel-in-progress: false
+    env:
+      VM_HOST: ${{ vars.DEVOPS_VM_HOST }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Deploy with Ansible
+        working-directory: ansible
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${VM_HOST:?Set the DEVOPS_VM_HOST repository variable}"
+          ansible-playbook site.yml -e "ansible_host=$VM_HOST" -e "app_tag=$GITHUB_SHA"
+      - name: Check through Nginx
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --noproxy '*' --max-time 10 \
+            "http://${VM_HOST}/health" | tee nginx-health.json
+          python3 -c 'import json; from pathlib import Path; assert json.loads(Path("nginx-health.json").read_text()) == {"status": "ok"}'
